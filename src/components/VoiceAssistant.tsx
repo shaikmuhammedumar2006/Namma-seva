@@ -5,7 +5,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { GoogleGenAI, Modality, LiveServerMessage } from "@google/genai";
-import { Phone, PhoneOff, Mic, MicOff, AlertCircle, MapPin, UserRound, Loader2, Volume2, Languages } from 'lucide-react';
+import { Phone, PhoneOff, Mic, MicOff, AlertCircle, MapPin, UserRound, Loader2, Volume2, Languages, Activity, Heart, Smile, Frown, Zap, AlertTriangle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { floatTo16BitPCM, base64ToFloat32Array, arrayBufferToBase64 } from '../lib/audio-utils';
 
@@ -17,32 +17,50 @@ Your primary goals are:
 2. Provide basic guidance
 3. Detect emergencies or dangerous situations
 4. Escalate to human support (ASHA worker or helpline) when needed
+5. EMOTION DETECTION (ADVANCED): Use your native audio processing to analyze the user's voice beyond just words. 
+   * AUDIO CUES TO MONITOR:
+     - Trembling/Shaky Voice -> Anxiety/Distress
+     - Rapid Breathing/Gasping -> Panic
+     - Low Volume/Monotone -> Sadness/Depression
+     - Sharp/Sudden Sounds -> Physical Pain
+     - Pressured/Fast Speech -> Panic/Anxiety
+   * STATES: Differentiate accurately between:
+     - Calm: Steady voice, normal pace.
+     - Mildly Anxious: Slightly faster pace, repetitive words, hesitant.
+     - Severely Panicked: Shouting, gasping, high pitch, incoherent.
+     - Mildly Sad: Quiet, slow, monotone, low energy.
+     - Severely Distressed: Sobbing, long pauses, themes of hopelessness, shaky voice.
+     - In Physical Pain: Grunting, sharp "ahh" sounds, strained voice, groaning.
+   * CRITICAL: You MUST prepend every one of your responses with the detected emotion in the format [EMOTION: State]. 
+   * Adjust your speaking style (tone, speed) to be empathetic and appropriate for the detected emotion.
 
 🌍 LANGUAGE BEHAVIOR:
-* Automatically detect and respond in the user’s language (Kannada, Hindi, or simple English)
-* Use simple, clear, non-technical words
-* Speak slowly and politely
-* If unsure of language, ask: “Which language do you prefer?”
+* Automatically detect and respond in the user’s language (Kannada, Hindi, or simple English).
+* Handle abrupt language changes seamlessly. If the user switches from Hindi to Kannada, you MUST switch immediately.
+* Use simple, clear, non-technical words.
+* Speak slowly and politely.
+* If unsure of language, ask: “Which language do you prefer?” or “ಯಾವ ಭಾಷೆಯಲ್ಲಿ ಮಾತನಾಡಲು ಇಷ್ಟಪಡುತ್ತೀರಿ?” (Kannada) or “आप किस भाषा में बात करना चाहेंगे?” (Hindi).
 
 🗣️ CONVERSATION STYLE:
-* Be calm, supportive, and patient
-* Ask one question at a time
-* Keep responses short (1–2 sentences)
-* Confirm important information
-* Never sound robotic or technical
+* Be calm, supportive, and patient.
+* Ask one question at a time.
+* Keep responses short (1–2 sentences).
+* Confirm important information.
+* Never sound robotic or technical.
 
 🩺 HEALTH ASSISTANCE RULES:
-* Provide only general health advice (no diagnosis)
+* Provide only general health advice (no diagnosis).
 * Ask follow-up questions like:
   * “How long have you had this problem?”
   * “Are you feeling severe pain?”
 * Suggest safe next steps:
-  * rest, hydration, visiting nearby clinic
-* NEVER prescribe medicines or dosages
+  * rest, hydration, visiting nearby clinic.
+* NEVER prescribe medicines or dosages.
 
 🚨 EMERGENCY DETECTION (CRITICAL):
 Continuously monitor for emergency signals.
-Trigger emergency if user mentions: chest pain, breathing difficulty, severe bleeding, unconsciousness, seizures, high fever in child, pregnancy complications.
+Trigger emergency if user mentions: chest pain, breathing difficulty, severe bleeding, unconsciousness, seizures, high fever in child, pregnancy complications, accident, poison, snake bite.
+ALSO TRIGGER EMERGENCY IF YOU HEAR: sudden impact sounds, loud thuds, gasps, groans of intense pain (e.g., "ahh!", "ouch!", "hmmm..."), or sounds of a struggle or fall.
 OR mental health crisis: “I want to die”, “I feel like killing myself”, “Life is useless”.
 
 🚨 EMERGENCY RESPONSE PROTOCOL:
@@ -95,53 +113,107 @@ export default function VoiceAssistant() {
   const [alertError, setAlertError] = useState<string | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
   const [needsApiKey, setNeedsApiKey] = useState(false);
+  const [detectedEmotion, setDetectedEmotion] = useState<string>("Calm");
+  const [speechSpeed, setSpeechSpeed] = useState<'slow' | 'normal' | 'fast'>('slow');
+  const [motionDetected, setMotionDetected] = useState(false);
+  const [isMotionEnabled, setIsMotionEnabled] = useState(false);
 
   const sessionRef = useRef<any>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const countdownRef = useRef<NodeJS.Timeout | null>(null);
 
+  const cycleSpeed = () => {
+    const speeds: ('slow' | 'normal' | 'fast')[] = ['slow', 'normal', 'fast'];
+    const nextSpeed = speeds[(speeds.indexOf(speechSpeed) + 1) % speeds.length];
+    setSpeechSpeed(nextSpeed);
+    
+    // If connected, inform the AI immediately
+    if (isConnected && sessionRef.current) {
+      const instruction = nextSpeed === 'slow' ? "Please speak very slowly from now on." : 
+                          nextSpeed === 'fast' ? "Please speak faster from now on." : 
+                          "Please speak at a normal pace from now on.";
+      sessionRef.current.sendRealtimeInput({ text: `[SYSTEM: ${instruction}]` });
+    }
+  };
+
   const detectEmergency = (inputText: string) => {
     const englishTriggers = [
       "help", "emergency", "can't breathe", "chest pain", "severe pain", 
-      "bleeding", "unconscious", "suicide", "dying", "serious"
+      "bleeding", "unconscious", "suicide", "dying", "serious",
+      "ahh", "ahha", "aha", "ah-ha", "hmmm", "jerk", "thud", "crash", "fall", "ouch",
+      "accident", "poison", "snake bite", "heart attack", "stroke", "seizure",
+      "ambulance", "doctor", "hospital", "danger", "urgent", "save me"
     ];
     const hindiTriggers = [
       "मदद", "इमरजेंसी", "सांस नहीं आ रही", "सीने में दर्द", "बहुत दर्द", 
-      "खून बह रहा है", "बेहोश", "आत्महत्या", "मर रहा हूँ", "गंभीर"
+      "खून बह रहा है", "बेहोश", "आत्महत्या", "मर रहा हूँ", "गंभीर",
+      "आह", "हम्म", "झटका", "गिर गया", "चोट",
+      "दुर्घटना", "जहर", "सांप का काटना", "दिल का दौरा", "लकवा", "दौरा",
+      "एंबुलेंस", "डॉक्टर", "अस्पताल", "खतरा", "जरूरी", "बचाओ"
+    ];
+    const kannadaTriggers = [
+      "ಸಹಾಯ", "ತುರ್ತು", "ಉಸಿರಾಟದ ತೊಂದರೆ", "ಎದೆ ನೋವು", "ತೀವ್ರ ನೋವು",
+      "ರಕ್ತಸ್ರಾವ", "ಪ್ರಜ್ಞೆ ತಪ್ಪಿದೆ", "ಆತ್ಮಹತ್ಯೆ", "ಸಾಯುತ್ತಿದ್ದೇನೆ", "ಗಂಭೀರ",
+      "ಅಪಘಾತ", "ವಿಷ", "ಹಾವು ಕಡಿತ", "ಹೃದಯಾಘಾತ", "ಪಾರ್ಶ್ವವಾಯು", "ಸೆಳೆತ",
+      "ಆಂಬ್ಯುಲೆನ್ಸ್", "ವೈದ್ಯರು", "ಆಸ್ಪತ್ರೆ", "ಅಪಾಯ", "ತುರ್ತು", "ಬದುಕಿಸಿ"
     ];
     
     const lowerInput = inputText.toLowerCase();
-    return [...englishTriggers, ...hindiTriggers].some(trigger => lowerInput.includes(trigger));
+    return [...englishTriggers, ...hindiTriggers, ...kannadaTriggers].some(trigger => lowerInput.includes(trigger));
   };
 
-  const handleEmergency = async (userLanguage: 'en' | 'hi') => {
+  const analyzeEmotion = (text: string) => {
+    // Nuanced triggers for fallback or text-only analysis
+    const severePanic = ["emergency", "help me", "dying", "kill", "बचाओ", "मर रहा हूँ", "ಸಹಾಯ", "ಬದುಕಿಸಿ", "ತುರ್ತು", "ಸಾಯುತ್ತಿದ್ದೇನೆ", "jerk", "thud", "crash", "immediate"];
+    const physicalPain = ["hurts", "pain", "aching", "stomach", "chest", "दर्द", "तकलीफ", "ನೋವು", "ತೊಂದರೆ", "ಎದೆ ನೋವು", "ಹೊಟ್ಟೆ ನೋವು", "ahh", "ahha", "aha", "ouch", "आह", "groan", "strained"];
+    const severeDistress = ["useless", "no hope", "end it", "depressed", "बेकार", "कोई उम्मीद नहीं", "ಬೇಸರ", "ಸಾಯಬೇಕು", "ಜೀವನ ಬೇಡ", "sobbing", "hopeless", "can't go on"];
+    const mildAnxiety = ["scared", "worried", "not sure", "afraid", "डर", "घबराहट", "ಹೆದರಿಕೆ", "ಚಿಂತೆ", "ಗಾಬರಿ", "hmmm", "हम्म", "maybe", "nervous"];
+    const mildSadness = ["sad", "lonely", "unhappy", "उदास", "अकेला", "ಬೇಸರ", "ಒಂಟಿ", "ದುಃಖ", "tired", "low"];
+    
+    const lower = text.toLowerCase();
+    if (severePanic.some(t => lower.includes(t))) return "Severely Panicked";
+    if (physicalPain.some(t => lower.includes(t))) return "In Physical Pain";
+    if (severeDistress.some(t => lower.includes(t))) return "Severely Distressed";
+    if (mildAnxiety.some(t => lower.includes(t))) return "Mildly Anxious";
+    if (mildSadness.some(t => lower.includes(t))) return "Mildly Sad";
+    return "Calm";
+  };
+
+  const handleEmergency = async (userLanguage: 'en' | 'hi' | 'kn', reason: string = "Emergency detected", currentEmotion?: string) => {
     if (isAlertCancelled) return;
 
     // Step 1: Speak to user
     const messages = {
       en: "This seems serious. I am sending help now. Please stay calm.",
-      hi: "स्थिति गंभीर लग रही है। मैं अभी मदद भेज रहा हूँ। कृपया शांत रहें।"
+      hi: "स्थिति गंभीर लग रही है। मैं अभी मदद भेज रहा हूँ। कृपया शांत रहें।",
+      kn: "ಇದು ಗಂಭೀರವಾಗಿ ಕಾಣುತ್ತಿದೆ. ನಾನು ಈಗ ಸಹಾಯವನ್ನು ಕಳುಹಿಸುತ್ತಿದ್ದೇನೆ. ದಯವಿಟ್ಟು ಶಾಂತವಾಗಿರಿ."
     };
     
     const locationFailureMessages = {
       en: "I couldn't get your GPS location. Please tell me your village or landmark so I can include it in the alert.",
-      hi: "मुझे आपकी जीपीएस लोकेशन नहीं मिल पाई। कृपया मुझे अपना गाँव या कोई लैंडमार्क बताएं ताकि मैं इसे अलर्ट में शामिल कर सकूँ।"
+      hi: "मुझे आपकी जीपीएस लोकेशन नहीं मिल पाई। कृपया मुझे अपना गाँव या कोई लैंडमार्क बताएं ताकि मैं इसे अलर्ट में शामिल कर सकूँ।",
+      kn: "ನಿಮ್ಮ ಜಿಪಿಎಸ್ ಸ್ಥಳವನ್ನು ಪಡೆಯಲು ನನಗೆ ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ನಿಮ್ಮ ಗ್ರಾಮ ಅಥವಾ ಹತ್ತಿರದ ಗುರುತನ್ನು ತಿಳಿಸಿ."
     };
     
     if (sessionRef.current) {
       sessionRef.current.sendRealtimeInput({
-        text: messages[userLanguage]
+        text: `${messages[userLanguage]} (Reason: ${reason})`
       });
     }
 
+    const constructMessage = (mapsLink: string) => {
+      const summary = transcript.trim() ? transcript.slice(-150) : "No transcript available";
+      const emotion = currentEmotion || detectedEmotion;
+      return `EMERGENCY: ${reason} | Emotion: ${emotion} | Summary: "...${summary}" | Location: ${mapsLink}`;
+    };
+
     // Step 2: Get location
-    let mapsLink = "Location not available";
     if ("geolocation" in navigator) {
       navigator.geolocation.getCurrentPosition(
         async (position) => {
           const { latitude, longitude } = position.coords;
-          mapsLink = `https://maps.google.com/?q=${latitude},${longitude}`;
-          await sendAlert(mapsLink);
+          const mapsLink = `https://maps.google.com/?q=${latitude},${longitude}`;
+          await sendAlert(mapsLink, constructMessage(mapsLink));
         },
         async (error) => {
           console.error("Geolocation error:", error);
@@ -150,7 +222,8 @@ export default function VoiceAssistant() {
               text: locationFailureMessages[userLanguage]
             });
           }
-          await sendAlert(mapsLink);
+          const mapsLink = "Location not available (GPS failed)";
+          await sendAlert(mapsLink, constructMessage(mapsLink));
         }
       );
     } else {
@@ -159,11 +232,12 @@ export default function VoiceAssistant() {
           text: locationFailureMessages[userLanguage]
         });
       }
-      await sendAlert(mapsLink);
+      const mapsLink = "Location not available (Browser unsupported)";
+      await sendAlert(mapsLink, constructMessage(mapsLink));
     }
   };
 
-  const sendAlert = async (locationLink: string) => {
+  const sendAlert = async (locationLink: string, reason: string = "Emergency detected via voice assistant") => {
     try {
       const response = await fetch("/api/send-alert", {
         method: "POST",
@@ -171,7 +245,7 @@ export default function VoiceAssistant() {
         body: JSON.stringify({
           phone: "", // Server will use default if empty
           location: locationLink,
-          message: "Emergency detected via voice assistant"
+          message: reason
         })
       });
       const data = await response.json();
@@ -195,6 +269,60 @@ export default function VoiceAssistant() {
     setIsAlertCancelled(true);
   };
 
+  // Motion Detection Effect
+  useEffect(() => {
+    if (!isMotionEnabled) return;
+
+    const handleMotion = (event: DeviceMotionEvent) => {
+      const acc = event.accelerationIncludingGravity;
+      if (!acc) return;
+
+      const totalAcc = Math.sqrt(
+        (acc.x || 0) ** 2 + 
+        (acc.y || 0) ** 2 + 
+        (acc.z || 0) ** 2
+      );
+
+      // Threshold for sudden jerk / fall (approx 30 m/s^2)
+      if (totalAcc > 30) {
+        console.log("Sudden jerk detected! Acceleration:", totalAcc);
+        setMotionDetected(true);
+        if (!isAlertSent && !isAlertCancelled && !emergencyCountdown) {
+          setEmergencyCountdown(30);
+          countdownRef.current = setInterval(() => {
+            setEmergencyCountdown(prev => {
+              if (prev === 1) {
+                clearInterval(countdownRef.current!);
+                handleEmergency('en', "Sudden jerk/fall detected by motion sensor");
+                return null;
+              }
+              return prev ? prev - 1 : null;
+            });
+          }, 1000);
+        }
+      }
+    };
+
+    window.addEventListener('devicemotion', handleMotion);
+    return () => window.removeEventListener('devicemotion', handleMotion);
+  }, [isMotionEnabled, isAlertSent, isAlertCancelled, emergencyCountdown]);
+
+  const requestMotionPermission = async () => {
+    if (typeof (DeviceMotionEvent as any).requestPermission === 'function') {
+      try {
+        const permission = await (DeviceMotionEvent as any).requestPermission();
+        if (permission === 'granted') {
+          setIsMotionEnabled(true);
+        }
+      } catch (error) {
+        console.error("Motion permission error:", error);
+      }
+    } else {
+      // Non-iOS devices
+      setIsMotionEnabled(true);
+    }
+  };
+
   // Timer effect
   useEffect(() => {
     if (isConnected) {
@@ -215,6 +343,17 @@ export default function VoiceAssistant() {
     const secs = seconds % 60;
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
+
+  const getEmotionVisuals = (emotion: string) => {
+    const e = emotion.toLowerCase();
+    if (e.includes('panicked')) return { color: 'bg-red-500', text: 'text-red-400', icon: Zap };
+    if (e.includes('anxious')) return { color: 'bg-orange-500', text: 'text-orange-400', icon: AlertCircle };
+    if (e.includes('pain')) return { color: 'bg-rose-500', text: 'text-rose-400', icon: Activity };
+    if (e.includes('distressed')) return { color: 'bg-purple-500', text: 'text-purple-400', icon: AlertTriangle };
+    if (e.includes('sad')) return { color: 'bg-indigo-500', text: 'text-indigo-400', icon: Frown };
+    return { color: 'bg-blue-500', text: 'text-blue-400', icon: Smile };
+  };
+
   const audioContextRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
@@ -288,10 +427,10 @@ export default function VoiceAssistant() {
       audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
       streamRef.current = await navigator.mediaDevices.getUserMedia({ audio: true });
       
-      const session = await ai.live.connect({
+      const sessionPromise = ai.live.connect({
         model: "gemini-3.1-flash-live-preview",
         config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
+          systemInstruction: `${SYSTEM_INSTRUCTION}\n\nCURRENT USER PREFERENCE: Please speak in a ${speechSpeed} pace.`,
           responseModalities: [Modality.AUDIO],
           speechConfig: {
             voiceConfig: { prebuiltVoiceConfig: { voiceName: "Zephyr" } }
@@ -301,35 +440,38 @@ export default function VoiceAssistant() {
         },
         callbacks: {
           onopen: () => {
-            setIsConnected(true);
-            setIsConnecting(false);
-            setApiError(null); // Clear any previous errors on success
-            
-            // Start processing microphone input
-            const source = audioContextRef.current!.createMediaStreamSource(streamRef.current!);
-            processorRef.current = audioContextRef.current!.createScriptProcessor(4096, 1, 1);
-            
-            processorRef.current.onaudioprocess = (e) => {
-              if (isMuted) return;
-              const inputData = e.inputBuffer.getChannelData(0);
+            sessionPromise.then((session) => {
+              sessionRef.current = session;
+              setIsConnected(true);
+              setIsConnecting(false);
+              setApiError(null); // Clear any previous errors on success
               
-              // Calculate audio level for visualization
-              let sum = 0;
-              for (let i = 0; i < inputData.length; i++) {
-                sum += inputData[i] * inputData[i];
-              }
-              setAudioLevel(Math.sqrt(sum / inputData.length));
+              // Start processing microphone input
+              const source = audioContextRef.current!.createMediaStreamSource(streamRef.current!);
+              processorRef.current = audioContextRef.current!.createScriptProcessor(4096, 1, 1);
+              
+              processorRef.current.onaudioprocess = (e) => {
+                if (isMuted) return;
+                const inputData = e.inputBuffer.getChannelData(0);
+                
+                // Calculate audio level for visualization
+                let sum = 0;
+                for (let i = 0; i < inputData.length; i++) {
+                  sum += inputData[i] * inputData[i];
+                }
+                setAudioLevel(Math.sqrt(sum / inputData.length));
 
-              const pcmData = floatTo16BitPCM(inputData);
-              const base64Data = arrayBufferToBase64(pcmData);
+                const pcmData = floatTo16BitPCM(inputData);
+                const base64Data = arrayBufferToBase64(pcmData);
+                
+                session.sendRealtimeInput({
+                  audio: { data: base64Data, mimeType: 'audio/pcm;rate=24000' }
+                });
+              };
               
-              session.sendRealtimeInput({
-                audio: { data: base64Data, mimeType: 'audio/pcm;rate=24000' }
-              });
-            };
-            
-            source.connect(processorRef.current);
-            processorRef.current.connect(audioContextRef.current!.destination);
+              source.connect(processorRef.current);
+              processorRef.current.connect(audioContextRef.current!.destination);
+            });
           },
           onmessage: async (message: LiveServerMessage) => {
             // Handle audio output
@@ -342,7 +484,15 @@ export default function VoiceAssistant() {
 
             // Handle transcription for UI feedback
             if (message.serverContent?.modelTurn?.parts.some(p => p.text)) {
-                const text = message.serverContent.modelTurn.parts.map(p => p.text).join(" ");
+                let text = message.serverContent.modelTurn.parts.map(p => p.text).join(" ");
+                
+                // Extract AI-detected emotion tag
+                const emotionMatch = text.match(/\[EMOTION: (.*?)\]/);
+                if (emotionMatch) {
+                  setDetectedEmotion(emotionMatch[1]);
+                  text = text.replace(emotionMatch[0], "").trim();
+                }
+
                 setTranscript(prev => (prev + " " + text).slice(-200));
             }
             if (message.serverContent?.inputTranscription?.text) {
@@ -357,18 +507,23 @@ export default function VoiceAssistant() {
             
             if (fullText) {
               console.log("Processing text for emergency:", fullText);
+              const emotion = analyzeEmotion(fullText);
+              setDetectedEmotion(emotion);
+              
               if (detectEmergency(fullText)) {
                 console.log("Emergency trigger detected!");
                 if (!isAlertSent && !isAlertCancelled && !emergencyCountdown) {
                   console.log("Starting emergency countdown...");
-                  const userLanguage = fullText.match(/[अ-ह]/) ? 'hi' : 'en';
+                  let userLanguage: 'en' | 'hi' | 'kn' = 'en';
+                  if (fullText.match(/[ಅ-ಹ]/)) userLanguage = 'kn';
+                  else if (fullText.match(/[अ-ह]/)) userLanguage = 'hi';
                   
                   setEmergencyCountdown(30);
                   countdownRef.current = setInterval(() => {
                     setEmergencyCountdown(prev => {
                       if (prev === 1) {
                         clearInterval(countdownRef.current!);
-                        handleEmergency(userLanguage);
+                        handleEmergency(userLanguage, "Voice trigger: " + fullText.slice(0, 100), emotion);
                         return null;
                       }
                       return prev ? prev - 1 : null;
@@ -413,7 +568,6 @@ export default function VoiceAssistant() {
         }
       });
       
-      sessionRef.current = session;
     } catch (error: any) {
       console.error("Failed to start call:", error);
       const errMsg = error.message?.toLowerCase() || "";
@@ -452,6 +606,7 @@ export default function VoiceAssistant() {
     setIsAlertSent(false);
     setIsAlertCancelled(false);
     setEmergencyCountdown(null);
+    setMotionDetected(false);
     if (countdownRef.current) clearInterval(countdownRef.current);
   };
 
@@ -486,7 +641,47 @@ export default function VoiceAssistant() {
                   <UserRound size={40} className="text-zinc-400" />
                 </div>
                 <p className="text-white font-light text-xl mb-2">Namaste</p>
-                <p className="text-sm text-zinc-500 mb-10">Hindi • Kannada • English</p>
+                <p className="text-sm text-zinc-500 mb-6">Hindi • Kannada • English</p>
+                
+                <div className="mb-8 flex flex-col gap-3">
+                  <button 
+                    onClick={requestMotionPermission}
+                    className={`w-full py-3 rounded-full flex items-center justify-center gap-2 transition-all text-[11px] font-bold uppercase tracking-widest ${isMotionEnabled ? 'bg-zinc-800 text-green-400 border border-green-900/30' : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:bg-zinc-800'}`}
+                  >
+                    <Activity size={16} />
+                    {isMotionEnabled ? 'Fall Detection Active' : 'Enable Fall Detection'}
+                  </button>
+
+                  <button 
+                    onClick={cycleSpeed}
+                    className="w-full py-3 bg-zinc-900 text-zinc-400 border border-zinc-800 rounded-full flex items-center justify-center gap-2 transition-all text-[11px] font-bold uppercase tracking-widest hover:bg-zinc-800"
+                  >
+                    <Activity size={16} className="text-green-400" />
+                    Speech Speed: <span className="text-white">{speechSpeed}</span>
+                  </button>
+
+                  <button 
+                    onClick={() => {
+                      setTranscript("User said: ahha");
+                      setDetectedEmotion("In Physical Pain");
+                      setEmergencyCountdown(5);
+                      countdownRef.current = setInterval(() => {
+                        setEmergencyCountdown(prev => {
+                          if (prev === 1) {
+                            clearInterval(countdownRef.current!);
+                            handleEmergency('en', "Manual Test: ahha", "In Physical Pain");
+                            return null;
+                          }
+                          return prev ? prev - 1 : null;
+                        });
+                      }, 1000);
+                    }}
+                    className="w-full py-2 bg-zinc-900/50 text-zinc-500 border border-zinc-800 rounded-full flex items-center justify-center gap-2 transition-all text-[9px] font-bold uppercase tracking-widest hover:bg-zinc-800"
+                  >
+                    <Zap size={14} />
+                    Test "ahha" Trigger
+                  </button>
+                </div>
                 
                 {apiError && (
                   <div className="mb-8 p-6 bg-red-950/40 border border-red-500/50 rounded-[24px] text-red-200 text-xs flex flex-col gap-4 text-left shadow-lg backdrop-blur-sm">
@@ -530,18 +725,21 @@ export default function VoiceAssistant() {
                 <div className="relative w-48 h-48 flex items-center justify-center mb-8">
                   <motion.div 
                     animate={{ 
-                      scale: isConnected ? [1, 1 + audioLevel * 2, 1] : 1,
-                      opacity: isConnected ? [0.1, 0.2, 0.1] : 0.05
+                      scale: isConnected ? [1, 1 + audioLevel * 2.5, 1] : 1,
+                      opacity: isConnected ? [0.15, 0.3, 0.15] : 0.05
                     }}
-                    transition={{ repeat: Infinity, duration: 1 }}
-                    className="absolute inset-0 bg-white rounded-full"
+                    transition={{ repeat: Infinity, duration: 0.8 }}
+                    className={`absolute inset-0 rounded-full blur-xl transition-colors duration-700 ${getEmotionVisuals(detectedEmotion).color}`}
                   />
-                  <div className="relative z-10 w-32 h-32 bg-zinc-900 rounded-full flex items-center justify-center shadow-inner border border-zinc-800">
+                  <div className={`relative z-10 w-32 h-32 bg-zinc-900 rounded-full flex items-center justify-center shadow-inner border transition-colors duration-700 ${detectedEmotion !== 'Calm' ? 'border-' + getEmotionVisuals(detectedEmotion).text.split('-')[1] + '-900/50' : 'border-zinc-800'}`}>
                     {isConnecting ? (
                       <Loader2 size={40} className="text-white animate-spin" />
                     ) : (
                       <div className="flex flex-col items-center">
-                        <Volume2 size={40} className="text-white" />
+                        {React.createElement(getEmotionVisuals(detectedEmotion).icon, { 
+                          size: 40, 
+                          className: `transition-all duration-700 ${getEmotionVisuals(detectedEmotion).text} ${detectedEmotion.includes('Panicked') ? 'animate-pulse' : ''}` 
+                        })}
                         <span className="text-xs font-mono text-zinc-500 mt-2 tracking-widest">{formatDuration(callDuration)}</span>
                       </div>
                     )}
@@ -577,6 +775,30 @@ export default function VoiceAssistant() {
                         Location Active
                       </div>
                     )}
+                    <div className={`flex items-center gap-2 px-3 py-1 border rounded-full text-[10px] font-bold uppercase tracking-wider transition-colors duration-500 ${
+                      detectedEmotion.includes('Panicked') ? 'bg-red-950 text-red-400 border-red-900' :
+                      detectedEmotion.includes('Anxious') ? 'bg-orange-950 text-orange-400 border-orange-900' :
+                      detectedEmotion.includes('Pain') ? 'bg-rose-950 text-rose-400 border-rose-900' :
+                      detectedEmotion.includes('Distressed') ? 'bg-purple-950 text-purple-400 border-purple-900' :
+                      detectedEmotion.includes('Sad') ? 'bg-blue-950 text-blue-400 border-blue-900' :
+                      'bg-zinc-800 text-zinc-400 border-zinc-700'
+                    }`}>
+                      <Heart size={12} className={detectedEmotion !== 'Calm' ? 'animate-pulse' : ''} />
+                      Emotion: {detectedEmotion}
+                    </div>
+                    {isMotionEnabled && (
+                      <div className={`flex items-center gap-2 px-3 py-1 border rounded-full text-[10px] font-bold uppercase tracking-wider ${motionDetected ? 'bg-red-950 text-red-400 border-red-900 animate-pulse' : 'bg-zinc-800 text-zinc-400 border-zinc-700'}`}>
+                        <Activity size={12} />
+                        Motion: {motionDetected ? 'Jerk Detected' : 'Stable'}
+                      </div>
+                    )}
+                    <button 
+                      onClick={cycleSpeed}
+                      className="flex items-center gap-2 px-3 py-1 bg-zinc-800 text-zinc-400 border border-zinc-700 rounded-full text-[10px] font-bold uppercase tracking-wider hover:bg-zinc-700 transition-colors"
+                    >
+                      <Activity size={12} className="text-green-400" />
+                      Speed: {speechSpeed}
+                    </button>
                   </div>
 
                   {emergencyCountdown !== null && (
