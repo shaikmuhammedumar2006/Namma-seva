@@ -1,0 +1,8 @@
+{
+  "name": "Namma Seva",
+  "description": "An AI-powered voice healthcare assistant for rural India, providing guidance and emergency support in local languages.",
+  "requestFramePermissions": [
+    "microphone",
+    "geolocation"
+  ]
+}
