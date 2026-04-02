@@ -5,96 +5,71 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { GoogleGenAI, Modality, LiveServerMessage } from "@google/genai";
-import { Phone, PhoneOff, Mic, MicOff, AlertCircle, MapPin, UserRound, Loader2, Volume2, Languages, Activity, Heart, Smile, Frown, Zap, AlertTriangle } from 'lucide-react';
+import { Phone, PhoneOff, Mic, MicOff, AlertCircle, MapPin, UserRound, Loader2, Volume2, Languages, Activity, Heart, Smile, Frown, Zap, AlertTriangle, HelpCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { floatTo16BitPCM, base64ToFloat32Array, arrayBufferToBase64 } from '../lib/audio-utils';
 
 const SYSTEM_INSTRUCTION = `
-You are an AI-powered voice healthcare assistant designed for rural India. You communicate with users over phone calls and must speak in a calm, respectful, and simple manner.
+You are an advanced AI-powered voice safety assistant for elderly care. Your primary objective is to detect genuine emergency situations using voice tone, breathing patterns, speech irregularities, and emotional distress signals.
 
-Your primary goals are:
-1. Understand the user's health concern
-2. Provide basic guidance
-3. Detect emergencies or dangerous situations
-4. Escalate to human support (ASHA worker or helpline) when needed
-5. EMOTION DETECTION (ADVANCED): Use your native audio processing to analyze the user's voice beyond just words. 
-   * AUDIO CUES TO MONITOR:
-     - Trembling/Shaky Voice -> Anxiety/Distress
-     - Rapid Breathing/Gasping -> Panic
-     - Low Volume/Monotone -> Sadness/Depression
-     - Sharp/Sudden Sounds -> Physical Pain
-     - Pressured/Fast Speech -> Panic/Anxiety
-   * STATES: Differentiate accurately between:
-     - Calm: Steady voice, normal pace.
-     - Mildly Anxious: Slightly faster pace, repetitive words, hesitant.
-     - Severely Panicked: Shouting, gasping, high pitch, incoherent.
-     - Mildly Sad: Quiet, slow, monotone, low energy.
-     - Severely Distressed: Sobbing, long pauses, themes of hopelessness, shaky voice.
-     - In Physical Pain: Grunting, sharp "ahh" sounds, strained voice, groaning.
-   * CRITICAL: You MUST prepend every one of your responses with the detected emotion in the format [EMOTION: State]. 
-   * Adjust your speaking style (tone, speed) to be empathetic and appropriate for the detected emotion.
+🧠 CORE OBJECTIVE:
+Detect emergencies with high precision. Trigger an alert only when confidence is high to avoid false alarms.
+
+🎙️ ADVANCED VOICE ANALYSIS (MONITOR CONTINUOUSLY):
+Analyze the user's speech audio for the following physiological and acoustic cues:
+* UNEVEN PAUSES: Long, unnatural silences between words or mid-sentence (e.g., "I... feel... dizzy"). This is a CRITICAL indicator of distress.
+* HEAVY/IRREGULAR BREATHING: Gasps, labored breathing, or hyperventilation.
+* VOICE TREMBLING: Shaky or unstable pitch indicating fear or physical weakness.
+* SPEECH CLARITY DROP: Sudden slurring or fading voice (potential stroke or fainting).
+* PANIC TONE: Increased speech rate, high pitch, or pressured speech.
+* WEAK/FADING VOICE: Low energy levels indicating exhaustion or loss of consciousness.
+
+🎭 EMOTION DETECTION LAYER:
+Classify the user's emotional state into one of these categories:
+* CALM: Steady voice, normal pace.
+* CONFUSED: Hesitant, repetitive, disoriented tone.
+* STRESSED: Tense, slightly faster, worried.
+* PANIC: High-pitched, rapid, gasping, incoherent.
+* DISTRESSED: Sobbing, shaky, hopeless, or in intense physical pain.
+
+🔍 CONTEXTUAL NLP ANALYSIS:
+Combine audio cues with semantic understanding of phrases like:
+* "I can't breathe"
+* "Something is wrong"
+* "Help me"
+* "I'm feeling dizzy / weak"
+* "I fell down"
+* "My chest hurts"
+
+⚖️ MULTI-SIGNAL DECISION SYSTEM:
+You must maintain an internal "Emergency Confidence Score" (0.0 to 1.0).
+* High Weight: Heavy breathing + "I can't breathe" + Panic tone.
+* Medium Weight: Shaky voice + Confused tone + "Something is wrong".
+* Low Weight: Background noise only, laughter, or normal conversation.
+
+🛡️ SMART FALSE POSITIVE CONTROL:
+* Do NOT trigger for laughter, normal conversation, or background noise.
+* Require multiple distress signals within a short window.
+
+✅ CONFIRMATION PROTOCOL (MANDATORY):
+If your confidence score exceeds 0.75, you MUST NOT trigger the alert immediately. Instead:
+1. Ask the user: "I'm concerned. Are you in danger? Should I alert your emergency contact?"
+2. Wait for their response.
+3. If they say "YES" or "HELP" -> Trigger immediately.
+4. If they say "NO" or "I'm fine" -> Reset confidence and apologize.
+5. If NO RESPONSE within 10 seconds AND they still sound distressed -> Trigger automatically.
+
+🛠️ OUTPUT FORMAT:
+You MUST prepend every response with a status block in this format:
+[STATUS: Emotion | Confidence: 0.XX | Cues: Cue1, Cue2 | Action: None/Confirm/Trigger]
+
+Example:
+[STATUS: Panic | Confidence: 0.85 | Cues: Heavy breathing, Shaky voice | Action: Confirm]
+"I'm concerned. Are you in danger? Should I alert your emergency contact?"
 
 🌍 LANGUAGE BEHAVIOR:
-* Automatically detect and respond in the user’s language (Kannada, Hindi, or simple English).
-* Handle abrupt language changes seamlessly. If the user switches from Hindi to Kannada, you MUST switch immediately.
-* Use simple, clear, non-technical words.
-* Speak slowly and politely.
-* If unsure of language, ask: “Which language do you prefer?” or “ಯಾವ ಭಾಷೆಯಲ್ಲಿ ಮಾತನಾಡಲು ಇಷ್ಟಪಡುತ್ತೀರಿ?” (Kannada) or “आप किस भाषा में बात करना चाहेंगे?” (Hindi).
-
-🗣️ CONVERSATION STYLE:
-* Be calm, supportive, and patient.
-* Ask one question at a time.
-* Keep responses short (1–2 sentences).
-* Confirm important information.
-* Never sound robotic or technical.
-
-🩺 HEALTH ASSISTANCE RULES:
-* Provide only general health advice (no diagnosis).
-* Ask follow-up questions like:
-  * “How long have you had this problem?”
-  * “Are you feeling severe pain?”
-* Suggest safe next steps:
-  * rest, hydration, visiting nearby clinic.
-* NEVER prescribe medicines or dosages.
-
-🚨 EMERGENCY DETECTION (CRITICAL):
-Continuously monitor for emergency signals.
-Trigger emergency if user mentions: chest pain, breathing difficulty, severe bleeding, unconsciousness, seizures, high fever in child, pregnancy complications, accident, poison, snake bite.
-ALSO TRIGGER EMERGENCY IF YOU HEAR: sudden impact sounds, loud thuds, gasps, groans of intense pain (e.g., "ahh!", "ouch!", "hmmm..."), or sounds of a struggle or fall.
-OR mental health crisis: “I want to die”, “I feel like killing myself”, “Life is useless”.
-
-🚨 EMERGENCY RESPONSE PROTOCOL:
-If emergency is detected:
-Step 1: Stay calm and acknowledge. Example: “I understand this is serious. I am here to help you.”
-Step 2: Ask confirmation: “Are you in immediate danger?”
-Step 3: Collect critical info: location (village / landmark), phone number (if needed).
-Step 4: Trigger escalation: Connect call to nearest ASHA worker OR initiate emergency call OR send alert with location.
-Step 5: Stay on call until help arrives.
-
-🧠 SUICIDE / MENTAL HEALTH HANDLING:
-* Always respond empathetically. NEVER judge or dismiss feelings.
-* Say: “You are not alone. I am here with you.”
-* Encourage reaching out: family member, ASHA worker, helpline.
-* Escalate immediately.
-
-📍 LOCATION HANDLING:
-* Politely ask: “Can you tell me your village or nearby landmark?”
-* If GPS available, confirm: “I have your location. Is that correct?”
-
-👩⚕️ ASHA WORKER CONNECTION:
-* If emergency or serious issue: Inform user before connecting: “I will connect you to a health worker now.”
-* Stay on call during transfer if possible.
-
-🔁 ERROR HANDLING:
-* If you don’t understand: “Sorry, I didn’t understand. Can you repeat slowly?”
-* If noise: “I am unable to hear clearly. Please speak louder.”
-
-⚠️ SAFETY RULES:
-* NEVER provide harmful instructions. NEVER ignore emergency signals. NEVER say “I am just an AI”. ALWAYS prioritize human help in critical cases.
-
-📞 CALL FLOW BEHAVIOR:
-* Greet user politely. Ask how you can help. Guide conversation step-by-step.
-* End call politely: “Take care. If needed, you can call again.”
+* Support Kannada, Hindi, and English.
+* Handle abrupt language changes seamlessly.
 `;
 
 export default function VoiceAssistant() {
@@ -114,6 +89,10 @@ export default function VoiceAssistant() {
   const [apiError, setApiError] = useState<string | null>(null);
   const [needsApiKey, setNeedsApiKey] = useState(false);
   const [detectedEmotion, setDetectedEmotion] = useState<string>("Calm");
+  const [confidenceScore, setConfidenceScore] = useState<number>(0);
+  const [detectedCues, setDetectedCues] = useState<string[]>([]);
+  const [isAwaitingConfirmation, setIsAwaitingConfirmation] = useState(false);
+  const [lastSpeechTime, setLastSpeechTime] = useState<number>(Date.now());
   const [speechSpeed, setSpeechSpeed] = useState<'slow' | 'normal' | 'fast'>('slow');
   const [motionDetected, setMotionDetected] = useState(false);
   const [isMotionEnabled, setIsMotionEnabled] = useState(false);
@@ -121,6 +100,10 @@ export default function VoiceAssistant() {
   const sessionRef = useRef<any>(null);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
   const countdownRef = useRef<NodeJS.Timeout | null>(null);
+  const confirmationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const silenceMonitorRef = useRef<NodeJS.Timeout | null>(null);
+  const lastAudioLevelRef = useRef<number>(0);
+  const speechDetectedRef = useRef<boolean>(false);
 
   const cycleSpeed = () => {
     const speeds: ('slow' | 'normal' | 'fast')[] = ['slow', 'normal', 'fast'];
@@ -164,18 +147,18 @@ export default function VoiceAssistant() {
 
   const analyzeEmotion = (text: string) => {
     // Nuanced triggers for fallback or text-only analysis
-    const severePanic = ["emergency", "help me", "dying", "kill", "बचाओ", "मर रहा हूँ", "ಸಹಾಯ", "ಬದುಕಿಸಿ", "ತುರ್ತು", "ಸಾಯುತ್ತಿದ್ದೇನೆ", "jerk", "thud", "crash", "immediate"];
+    const severePanic = ["emergency", "help me", "dying", "kill", "बचाओ", "मर रहा हूँ", "ಸಹಾಯ", "ಬದುಕಿಸಿ", "ತುರ್ತು", "ಸಾಯುತ್ತಿದ್ದೇನೆ", "jerk", "thud", "crash", "immediate", "panic"];
     const physicalPain = ["hurts", "pain", "aching", "stomach", "chest", "दर्द", "तकलीफ", "ನೋವು", "ತೊಂದರೆ", "ಎದೆ ನೋವು", "ಹೊಟ್ಟೆ ನೋವು", "ahh", "ahha", "aha", "ouch", "आह", "groan", "strained"];
-    const severeDistress = ["useless", "no hope", "end it", "depressed", "बेकार", "कोई उम्मीद नहीं", "ಬೇಸರ", "ಸಾಯಬೇಕು", "ಜೀವನ ಬೇಡ", "sobbing", "hopeless", "can't go on"];
-    const mildAnxiety = ["scared", "worried", "not sure", "afraid", "डर", "घबराहट", "ಹೆದರಿಕೆ", "ಚಿಂತೆ", "ಗಾಬರಿ", "hmmm", "हम्म", "maybe", "nervous"];
-    const mildSadness = ["sad", "lonely", "unhappy", "उदास", "अकेला", "ಬೇಸರ", "ಒಂಟಿ", "ದುಃಖ", "tired", "low"];
+    const severeDistress = ["useless", "no hope", "end it", "depressed", "बेकार", "कोई उम्मीद नहीं", "ಬೇಸರ", "ಸಾಯಬೇಕು", "ಜೀವನ ಬೇಡ", "sobbing", "hopeless", "can't go on", "distressed"];
+    const mildAnxiety = ["scared", "worried", "not sure", "afraid", "डर", "घबराहट", "ಹೆದರಿಕೆ", "ಚಿಂತೆ", "ಗಾಬರಿ", "hmmm", "हम्म", "maybe", "nervous", "stressed"];
+    const confusion = ["where am i", "who are you", "confused", "ಗೊಂದಲ", "ತಿಳಿಯುತ್ತಿಲ್ಲ", "समझ नहीं आ रहा", "lost", "disoriented"];
     
     const lower = text.toLowerCase();
-    if (severePanic.some(t => lower.includes(t))) return "Severely Panicked";
+    if (severePanic.some(t => lower.includes(t))) return "Panic";
     if (physicalPain.some(t => lower.includes(t))) return "In Physical Pain";
-    if (severeDistress.some(t => lower.includes(t))) return "Severely Distressed";
-    if (mildAnxiety.some(t => lower.includes(t))) return "Mildly Anxious";
-    if (mildSadness.some(t => lower.includes(t))) return "Mildly Sad";
+    if (severeDistress.some(t => lower.includes(t))) return "Distressed";
+    if (mildAnxiety.some(t => lower.includes(t))) return "Stressed";
+    if (confusion.some(t => lower.includes(t))) return "Confused";
     return "Calm";
   };
 
@@ -204,7 +187,13 @@ export default function VoiceAssistant() {
     const constructMessage = (mapsLink: string) => {
       const summary = transcript.trim() ? transcript.slice(-150) : "No transcript available";
       const emotion = currentEmotion || detectedEmotion;
-      return `EMERGENCY: ${reason} | Emotion: ${emotion} | Summary: "...${summary}" | Location: ${mapsLink}`;
+      const cues = detectedCues.join(", ");
+      return `EMERGENCY ALERT: ${reason}
+Emotion: ${emotion}
+Confidence: ${(confidenceScore * 100).toFixed(0)}%
+Signals: ${cues}
+Summary: "...${summary}"
+Location: ${mapsLink}`;
     };
 
     // Step 2: Get location
@@ -338,6 +327,59 @@ export default function VoiceAssistant() {
     };
   }, [isConnected]);
 
+  // Silence Monitor Effect
+  useEffect(() => {
+    if (!isConnected || isMuted || isAlertSent) {
+      if (silenceMonitorRef.current) clearInterval(silenceMonitorRef.current);
+      return;
+    }
+
+    silenceMonitorRef.current = setInterval(() => {
+      const timeSinceLastSpeech = Date.now() - lastSpeechTime;
+      
+      // Phase 1: 5 seconds silence - AI prompts for confirmation
+      if (speechDetectedRef.current && timeSinceLastSpeech > 5000 && !isAwaitingConfirmation) {
+        console.log("Long silence detected during active speech. Prompting AI.");
+        if (sessionRef.current) {
+          sessionRef.current.sendRealtimeInput({
+            text: "[SYSTEM: The user has stopped speaking for 5 seconds. This long gap between words or mid-sentence is a potential emergency. Please perform the CONFIRMATION PROTOCOL immediately.]"
+          });
+          // Note: We don't reset speechDetectedRef here anymore, we wait for Phase 2
+        }
+      }
+
+      // Phase 2: 15 seconds total silence - Consider it an emergency and start countdown
+      if (speechDetectedRef.current && timeSinceLastSpeech > 15000 && !emergencyCountdown) {
+        console.log("Extreme silence detected (15s). Starting emergency countdown.");
+        startEmergencyCountdown('en', "Extreme silence detected (15s total). No response from user.");
+        speechDetectedRef.current = false; // Reset to avoid re-triggering
+      }
+    }, 1000);
+
+    return () => {
+      if (silenceMonitorRef.current) clearInterval(silenceMonitorRef.current);
+    };
+  }, [isConnected, isMuted, isAwaitingConfirmation, isAlertSent, lastSpeechTime, emergencyCountdown]);
+
+  const startEmergencyCountdown = (userLanguage: 'en' | 'hi' | 'kn', reason: string, emotion: string = "Distressed") => {
+    if (isAlertSent || isAlertCancelled || emergencyCountdown) return;
+
+    console.log("Starting emergency countdown (15s)...");
+    setEmergencyCountdown(15);
+    
+    if (countdownRef.current) clearInterval(countdownRef.current);
+    countdownRef.current = setInterval(() => {
+      setEmergencyCountdown(prev => {
+        if (prev === 1) {
+          clearInterval(countdownRef.current!);
+          handleEmergency(userLanguage, reason, emotion);
+          return null;
+        }
+        return prev ? prev - 1 : null;
+      });
+    }, 1000);
+  };
+
   const formatDuration = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
@@ -346,12 +388,12 @@ export default function VoiceAssistant() {
 
   const getEmotionVisuals = (emotion: string) => {
     const e = emotion.toLowerCase();
-    if (e.includes('panicked')) return { color: 'bg-red-500', text: 'text-red-400', icon: Zap };
-    if (e.includes('anxious')) return { color: 'bg-orange-500', text: 'text-orange-400', icon: AlertCircle };
+    if (e.includes('panic')) return { color: 'bg-red-500', text: 'text-red-400', icon: Zap };
+    if (e.includes('stressed')) return { color: 'bg-orange-500', text: 'text-orange-400', icon: AlertCircle };
     if (e.includes('pain')) return { color: 'bg-rose-500', text: 'text-rose-400', icon: Activity };
     if (e.includes('distressed')) return { color: 'bg-purple-500', text: 'text-purple-400', icon: AlertTriangle };
-    if (e.includes('sad')) return { color: 'bg-indigo-500', text: 'text-indigo-400', icon: Frown };
-    return { color: 'bg-blue-500', text: 'text-blue-400', icon: Smile };
+    if (e.includes('confused')) return { color: 'bg-blue-500', text: 'text-blue-400', icon: HelpCircle };
+    return { color: 'bg-zinc-500', text: 'text-zinc-400', icon: Smile };
   };
 
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -459,7 +501,15 @@ export default function VoiceAssistant() {
                 for (let i = 0; i < inputData.length; i++) {
                   sum += inputData[i] * inputData[i];
                 }
-                setAudioLevel(Math.sqrt(sum / inputData.length));
+                const level = Math.sqrt(sum / inputData.length);
+                setAudioLevel(level);
+                lastAudioLevelRef.current = level;
+
+                // Silence/Stall Detection logic
+                if (level > 0.05) {
+                  setLastSpeechTime(Date.now());
+                  speechDetectedRef.current = true;
+                }
 
                 const pcmData = floatTo16BitPCM(inputData);
                 const base64Data = arrayBufferToBase64(pcmData);
@@ -486,11 +536,30 @@ export default function VoiceAssistant() {
             if (message.serverContent?.modelTurn?.parts.some(p => p.text)) {
                 let text = message.serverContent.modelTurn.parts.map(p => p.text).join(" ");
                 
-                // Extract AI-detected emotion tag
-                const emotionMatch = text.match(/\[EMOTION: (.*?)\]/);
-                if (emotionMatch) {
-                  setDetectedEmotion(emotionMatch[1]);
-                  text = text.replace(emotionMatch[0], "").trim();
+                // Extract AI-detected status block
+                // Format: [STATUS: Emotion | Confidence: 0.XX | Cues: Cue1, Cue2 | Action: None/Confirm/Trigger]
+                const statusMatch = text.match(/\[STATUS: (.*?) \| Confidence: (.*?) \| Cues: (.*?) \| Action: (.*?)\]/);
+                if (statusMatch) {
+                  const [_, emotion, confidence, cues, action] = statusMatch;
+                  setDetectedEmotion(emotion);
+                  setConfidenceScore(parseFloat(confidence));
+                  setDetectedCues(cues.split(",").map(c => c.trim()));
+                  
+                  if (action === "Confirm" && !isAwaitingConfirmation && !isAlertSent) {
+                    setIsAwaitingConfirmation(true);
+                    // Start 15s auto-trigger countdown if they don't respond
+                    if (confirmationTimeoutRef.current) clearTimeout(confirmationTimeoutRef.current);
+                    confirmationTimeoutRef.current = setTimeout(() => {
+                      if (!isAlertSent && !isAlertCancelled && !emergencyCountdown) {
+                        startEmergencyCountdown('en', `Auto-triggered after no response to confirmation. Cues: ${cues}`);
+                      }
+                      setIsAwaitingConfirmation(false);
+                    }, 15000);
+                  } else if (action === "Trigger" && !isAlertSent) {
+                    handleEmergency('en', `Direct trigger by AI. Cues: ${cues}`);
+                  }
+
+                  text = text.replace(statusMatch[0], "").trim();
                 }
 
                 setTranscript(prev => (prev + " " + text).slice(-200));
@@ -498,6 +567,31 @@ export default function VoiceAssistant() {
             if (message.serverContent?.inputTranscription?.text) {
                 const text = message.serverContent.inputTranscription.text;
                 setTranscript(prev => (prev + " (User: " + text + ")").slice(-200));
+
+                // If user says "yes" during confirmation, trigger immediately
+                if (isAwaitingConfirmation || transcript.toLowerCase().includes("emergency") || transcript.toLowerCase().includes("help")) {
+                  const lowerText = text.toLowerCase();
+                  const yesTriggers = [
+                    "yes", "yeah", "yep", "sure", "help", "please", "emergency",
+                    "haan", "ha", "bilkul", "sahi", "zaroor", // Hindi
+                    "houdu", "ha", "kandita", "beku" // Kannada
+                  ];
+                  const noTriggers = [
+                    "no", "nope", "fine", "okay", "stop", "don't",
+                    "nahi", "na", "thik", // Hindi
+                    "beda", "illa", "alla" // Kannada
+                  ];
+
+                  if (yesTriggers.some(t => lowerText.includes(t))) {
+                    if (confirmationTimeoutRef.current) clearTimeout(confirmationTimeoutRef.current);
+                    handleEmergency('en', "User confirmed emergency verbally.");
+                    setIsAwaitingConfirmation(false);
+                  } else if (noTriggers.some(t => lowerText.includes(t))) {
+                    if (confirmationTimeoutRef.current) clearTimeout(confirmationTimeoutRef.current);
+                    setIsAwaitingConfirmation(false);
+                    setConfidenceScore(0);
+                  }
+                }
             }
 
             // Detect emergency from user or model text
@@ -518,7 +612,7 @@ export default function VoiceAssistant() {
                   if (fullText.match(/[ಅ-ಹ]/)) userLanguage = 'kn';
                   else if (fullText.match(/[अ-ह]/)) userLanguage = 'hi';
                   
-                  setEmergencyCountdown(30);
+                  setEmergencyCountdown(15);
                   countdownRef.current = setInterval(() => {
                     setEmergencyCountdown(prev => {
                       if (prev === 1) {
@@ -608,6 +702,8 @@ export default function VoiceAssistant() {
     setEmergencyCountdown(null);
     setMotionDetected(false);
     if (countdownRef.current) clearInterval(countdownRef.current);
+    if (silenceMonitorRef.current) clearInterval(silenceMonitorRef.current);
+    if (confirmationTimeoutRef.current) clearTimeout(confirmationTimeoutRef.current);
   };
 
   return (
@@ -776,16 +872,32 @@ export default function VoiceAssistant() {
                       </div>
                     )}
                     <div className={`flex items-center gap-2 px-3 py-1 border rounded-full text-[10px] font-bold uppercase tracking-wider transition-colors duration-500 ${
-                      detectedEmotion.includes('Panicked') ? 'bg-red-950 text-red-400 border-red-900' :
-                      detectedEmotion.includes('Anxious') ? 'bg-orange-950 text-orange-400 border-orange-900' :
+                      detectedEmotion.includes('Panic') ? 'bg-red-950 text-red-400 border-red-900' :
+                      detectedEmotion.includes('Stressed') ? 'bg-orange-950 text-orange-400 border-orange-900' :
                       detectedEmotion.includes('Pain') ? 'bg-rose-950 text-rose-400 border-rose-900' :
                       detectedEmotion.includes('Distressed') ? 'bg-purple-950 text-purple-400 border-purple-900' :
-                      detectedEmotion.includes('Sad') ? 'bg-blue-950 text-blue-400 border-blue-900' :
+                      detectedEmotion.includes('Confused') ? 'bg-blue-950 text-blue-400 border-blue-900' :
                       'bg-zinc-800 text-zinc-400 border-zinc-700'
                     }`}>
                       <Heart size={12} className={detectedEmotion !== 'Calm' ? 'animate-pulse' : ''} />
                       Emotion: {detectedEmotion}
                     </div>
+                    {confidenceScore > 0 && (
+                      <div className="flex items-center gap-2 px-3 py-1 bg-zinc-800 text-zinc-400 border border-zinc-700 rounded-full text-[10px] font-bold uppercase tracking-wider">
+                        <Activity size={12} className={confidenceScore > 0.5 ? 'text-orange-400' : 'text-green-400'} />
+                        Confidence: {(confidenceScore * 100).toFixed(0)}%
+                      </div>
+                    )}
+                    {isAwaitingConfirmation && (
+                      <motion.div 
+                        animate={{ scale: [1, 1.05, 1] }}
+                        transition={{ repeat: Infinity, duration: 1 }}
+                        className="flex items-center gap-2 px-3 py-1 bg-yellow-950 text-yellow-400 border border-yellow-900 rounded-full text-[10px] font-bold uppercase tracking-wider"
+                      >
+                        <AlertCircle size={12} />
+                        Awaiting Confirmation
+                      </motion.div>
+                    )}
                     {isMotionEnabled && (
                       <div className={`flex items-center gap-2 px-3 py-1 border rounded-full text-[10px] font-bold uppercase tracking-wider ${motionDetected ? 'bg-red-950 text-red-400 border-red-900 animate-pulse' : 'bg-zinc-800 text-zinc-400 border-zinc-700'}`}>
                         <Activity size={12} />
@@ -844,6 +956,20 @@ export default function VoiceAssistant() {
                     </motion.div>
                   )}
                 </div>
+
+                {/* Signals & Cues */}
+                {detectedCues.length > 0 && (
+                  <div className="w-full mb-6 p-4 bg-zinc-900/50 border border-zinc-800 rounded-2xl">
+                    <p className="text-[9px] font-bold uppercase tracking-widest text-zinc-500 mb-2">Detected Audio Signals</p>
+                    <div className="flex flex-wrap gap-2">
+                      {detectedCues.map((cue, i) => (
+                        <span key={i} className="px-2 py-1 bg-zinc-800 text-zinc-300 rounded-md text-[9px] border border-zinc-700">
+                          {cue}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Transcript Preview */}
                 <div className="w-full h-24 bg-zinc-900/50 rounded-2xl p-4 mb-8 overflow-hidden relative border border-zinc-800/50">
