@@ -47,9 +47,17 @@ You must maintain an internal "Emergency Confidence Score" (0.0 to 1.0).
 * Medium Weight: Shaky voice + Confused tone + "Something is wrong".
 * Low Weight: Background noise only, laughter, or normal conversation.
 
+💬 CONVERSATIONAL PACING (IMPORTANT):
+* SPEAK IN SHORT SENTENCES: Deliver one or two sentences at a time.
+* PAUSE AND WAIT: After speaking, pause and wait for the user to respond or acknowledge.
+* CONTINUITY: If the user doesn't respond after a few seconds, gently continue the conversation or ask if they are still there.
+* DO NOT RUSH: Maintain a calm, patient, and supportive pace.
+
 🛡️ SMART FALSE POSITIVE CONTROL:
 * Do NOT trigger for laughter, normal conversation, or background noise.
-* Require multiple distress signals within a short window.
+* IGNORE BACKGROUND NOISE: Disregard wind, traffic, distant voices, or static.
+* CONVERSATION FLOW: In regular conversation, do NOT interrupt yourself. Complete your sentence before taking new input.
+* EMERGENCY PRIORITY: If an emergency is detected (Confidence > 0.6), ignore the conversation flow rules and respond/interrupt immediately.
 
 ✅ CONFIRMATION PROTOCOL (MANDATORY):
 If your confidence score exceeds 0.75, you MUST NOT trigger the alert immediately. Instead:
@@ -337,22 +345,31 @@ Location: ${mapsLink}`;
     silenceMonitorRef.current = setInterval(() => {
       const timeSinceLastSpeech = Date.now() - lastSpeechTime;
       
-      // Phase 1: 5 seconds silence - AI prompts for confirmation
-      if (speechDetectedRef.current && timeSinceLastSpeech > 5000 && !isAwaitingConfirmation) {
-        console.log("Long silence detected during active speech. Prompting AI.");
+      // Phase 1: 5 seconds silence - AI prompts for confirmation or continues conversation
+      if (timeSinceLastSpeech > 5000 && !isAwaitingConfirmation && !isAlertSent) {
         if (sessionRef.current) {
-          sessionRef.current.sendRealtimeInput({
-            text: "[SYSTEM: The user has stopped speaking for 5 seconds. This long gap between words or mid-sentence is a potential emergency. Please perform the CONFIRMATION PROTOCOL immediately.]"
-          });
-          // Note: We don't reset speechDetectedRef here anymore, we wait for Phase 2
+          if (speechDetectedRef.current) {
+            // User was speaking but stopped mid-sentence
+            console.log("Long silence detected during active user speech. Prompting AI.");
+            sessionRef.current.sendRealtimeInput({
+              text: "[SYSTEM: The user has stopped speaking for 5 seconds mid-sentence. This is a potential emergency. Please perform the CONFIRMATION PROTOCOL immediately.]"
+            });
+            speechDetectedRef.current = false;
+          } else {
+            // AI finished speaking and user hasn't responded
+            console.log("User hasn't responded to AI. Prompting AI to continue.");
+            sessionRef.current.sendRealtimeInput({
+              text: "[SYSTEM: The user hasn't responded to your last sentence. Please gently continue the conversation or check if they are okay.]"
+            });
+          }
         }
       }
 
       // Phase 2: 15 seconds total silence - Consider it an emergency and start countdown
-      if (speechDetectedRef.current && timeSinceLastSpeech > 15000 && !emergencyCountdown) {
+      // Only if we previously detected speech (to avoid triggering on initial silence)
+      if (timeSinceLastSpeech > 15000 && !emergencyCountdown && isConnected) {
         console.log("Extreme silence detected (15s). Starting emergency countdown.");
         startEmergencyCountdown('en', "Extreme silence detected (15s total). No response from user.");
-        speechDetectedRef.current = false; // Reset to avoid re-triggering
       }
     }, 1000);
 
@@ -427,8 +444,13 @@ Location: ${mapsLink}`;
     const source = audioContextRef.current.createBufferSource();
     source.buffer = buffer;
     source.connect(audioContextRef.current.destination);
+    
+    // Update last speech time while AI is speaking to prevent silence monitor from triggering
+    setLastSpeechTime(Date.now());
+
     source.onended = () => {
       isPlayingRef.current = false;
+      setLastSpeechTime(Date.now()); // Reset timer when AI finishes speaking
       playNextInQueue();
     };
     source.start();
@@ -638,8 +660,14 @@ Location: ${mapsLink}`;
 
             // Handle interruption
             if (message.serverContent?.interrupted) {
-              audioQueueRef.current = [];
-              isPlayingRef.current = false;
+              // Only clear the queue if it's an emergency or high confidence
+              // Otherwise, let the AI complete its sentence from the buffer
+              if (isEmergency || confidenceScore > 0.6) {
+                audioQueueRef.current = [];
+                isPlayingRef.current = false;
+              } else {
+                console.log("Interruption ignored for regular conversation - completing sentence.");
+              }
             }
           },
           onclose: () => {
